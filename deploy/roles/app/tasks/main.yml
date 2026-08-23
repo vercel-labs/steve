@@ -247,6 +247,11 @@
     path: "{{ eve_state_dir }}/deployed-eve-version"
   register: deployed_eve_marker
 
+- name: Check for completed legacy sandbox cleanup
+  ansible.builtin.stat:
+    path: "{{ eve_state_dir }}/legacy-sandbox-cutover-complete"
+  register: legacy_sandbox_cutover_marker
+
 - name: Read the last successfully deployed Eve version
   ansible.builtin.shell:
     cmd: |
@@ -295,25 +300,35 @@
       existing domain in group_vars/all.yml, or explicitly set
       allow_plain_http_existing_deployment=true if removing HTTPS is intentional.
 
-- name: Detect an incompatible Eve replay cutover
+- name: Detect the legacy incompatible Eve replay cutover
   ansible.builtin.set_fact:
     eve_crosses_replay_cutover: >-
       {{ previous_eve_version.rc == 0
          and (previous_eve_version.stdout | trim) is version(eve_replay_cutover_version, '<')
          and (requested_eve_version.stdout | trim) is version(eve_replay_cutover_version, '>=') }}
 
+- name: Detect whether the target Eve uses slot-numbered Workflow events
+  ansible.builtin.set_fact:
+    eve_target_uses_workflow_slots: >-
+      {{ (requested_eve_version.stdout | trim)
+         is version(eve_workflow_slot_cutover_version, '>=') }}
+
+- name: Decide whether this deployment needs a replay compatibility check
+  ansible.builtin.set_fact:
+    eve_requires_replay_compatibility_check: >-
+      {{ (eve_target_uses_workflow_slots | bool)
+         or (eve_crosses_replay_cutover | bool) }}
+
 - name: Check whether the old Eve service is active
-  when: eve_crosses_replay_cutover | bool
   ansible.builtin.command: systemctl is-active steve
   become: true
   register: old_eve_service
   changed_when: false
   failed_when: false
 
-- name: Stop the old Eve service before the incompatible replay cutover
+- name: Stop the Eve service before database backup and migration
   when:
-    - eve_crosses_replay_cutover | bool
-    - old_eve_service.stdout | trim in ['active', 'activating', 'reloading']
+    - old_eve_service.stdout | trim not in ['', 'failed', 'inactive', 'unknown']
   ansible.builtin.systemd:
     name: steve
     state: stopped
@@ -364,6 +379,26 @@
   until: pg_ready.rc == 0
   changed_when: false
 
+- name: Check for the Workflow event-slot marker table before migration
+  ansible.builtin.command:
+    cmd: >-
+      docker exec steve-postgres sh -c
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc
+      "select to_regclass('"'"'workflow.workflow_event_slots'"'"')"'
+  register: pre_migration_workflow_event_slots_table
+  changed_when: false
+
+- name: Refuse to run a pre-spec-6 Eve against a spec-6 database
+  when: not (eve_target_uses_workflow_slots | bool)
+  ansible.builtin.assert:
+    that:
+      - pre_migration_workflow_event_slots_table.stdout | trim | length == 0
+    fail_msg: >-
+      The Workflow database contains the spec-6 event-slot table, but the target
+      Eve {{ requested_eve_version.stdout | trim }} predates that protocol.
+      Restore a pre-spec-6 database backup before deploying this older release;
+      do not start it against the current database.
+
 - name: Create the Workflow database backup directory
   ansible.builtin.file:
     path: "{{ workflow_backup_dir }}"
@@ -396,10 +431,24 @@
   become_user: "{{ app_user }}"
   changed_when: true
 
+- name: Preserve the initial pre-spec-6 Workflow backup
+  when:
+    - eve_target_uses_workflow_slots | bool
+    - pre_migration_workflow_event_slots_table.stdout | trim | length == 0
+  ansible.builtin.copy:
+    src: "{{ workflow_backup_path }}"
+    dest: "{{ workflow_backup_dir }}/workflow-spec5-cutover.dump"
+    remote_src: true
+    force: false
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
+  become: true
+
 - name: Find Workflow database backups
   ansible.builtin.find:
     paths: "{{ workflow_backup_dir }}"
-    patterns: "workflow-*.dump"
+    patterns: "workflow-[0-9]*.dump"
     file_type: file
   register: workflow_backups
 
@@ -412,8 +461,17 @@
   loop_control:
     label: "{{ item.path }}"
 
+- name: Migrate the Workflow world schema (idempotent)
+  ansible.builtin.command:
+    cmd: pnpm run db:migrate
+    chdir: "{{ app_dir }}"
+  become: true
+  become_user: "{{ app_user }}"
+  environment: "{{ pnpm_env }}"
+  changed_when: false
+
 - name: Check whether the Workflow runs table already exists
-  when: eve_crosses_replay_cutover | bool
+  when: eve_requires_replay_compatibility_check | bool
   ansible.builtin.command:
     cmd: >-
       docker exec steve-postgres sh -c
@@ -425,6 +483,7 @@
 - name: Count active runs before the incompatible Eve cutover
   when:
     - eve_crosses_replay_cutover | bool
+    - not (eve_target_uses_workflow_slots | bool)
     - workflow_runs_table.stdout | trim | length > 0
   ansible.builtin.command:
     cmd: >-
@@ -437,6 +496,7 @@
 - name: Refuse to replay pre-0.20 active runs on the current Eve runtime
   when:
     - eve_crosses_replay_cutover | bool
+    - not (eve_target_uses_workflow_slots | bool)
     - workflow_runs_table.stdout | trim | length > 0
   ansible.builtin.assert:
     that:
@@ -449,16 +509,82 @@
       --backend @workflow/world-postgres` (and repeat for pending), then rerun the
       deployment. The pre-migration backup is in {{ workflow_backup_dir }}.
 
-- name: Find legacy Eve sandbox containers after the replay cutover
-  when: eve_crosses_replay_cutover | bool
+- name: Check whether the Workflow event-slot marker table exists
+  when:
+    - eve_target_uses_workflow_slots | bool
+    - workflow_runs_table.stdout | trim | length > 0
+  ansible.builtin.command:
+    cmd: >-
+      docker exec steve-postgres sh -c
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc
+      "select to_regclass('"'"'workflow.workflow_event_slots'"'"')"'
+  register: workflow_event_slots_table
+  changed_when: false
+
+- name: Verify the Workflow event-slot migration completed
+  when:
+    - eve_target_uses_workflow_slots | bool
+    - workflow_runs_table.stdout | trim | length > 0
+  ansible.builtin.assert:
+    that:
+      - workflow_event_slots_table.stdout | trim | length > 0
+    fail_msg: >-
+      The target Workflow package did not create
+      workflow.workflow_event_slots. The spec-6 cutover cannot be checked
+      safely. Restore or inspect the pre-migration backup in
+      {{ workflow_backup_dir }} before retrying.
+
+- name: Count active pre-slot Workflow runs
+  when:
+    - eve_target_uses_workflow_slots | bool
+    - workflow_runs_table.stdout | trim | length > 0
+    - workflow_event_slots_table.stdout | trim | length > 0
+  ansible.builtin.command:
+    cmd: >-
+      docker exec steve-postgres sh -c
+      'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc
+      "select count(*)
+       from workflow.workflow_runs r
+       left join workflow.workflow_event_slots s on s.run_id = r.id
+       where r.status in ('"'"'pending'"'"', '"'"'running'"'"')
+         and s.run_id is null"'
+  register: incompatible_pre_slot_runs
+  changed_when: false
+
+- name: Refuse to replay active pre-slot runs on Workflow spec 6
+  when:
+    - eve_target_uses_workflow_slots | bool
+    - workflow_runs_table.stdout | trim | length > 0
+    - workflow_event_slots_table.stdout | trim | length > 0
+  ansible.builtin.assert:
+    that:
+      - incompatible_pre_slot_runs.stdout | trim | int == 0
+    fail_msg: >-
+      Found {{ incompatible_pre_slot_runs.stdout | trim }} active Workflow
+      run(s) with pre-slot event IDs. Their stored history is preserved, but
+      Workflow spec 6 cannot replay them. Keep the steve service stopped,
+      inspect the old runs, and explicitly cancel them with `pnpm exec workflow
+      cancel --status running --confirm --backend @workflow/world-postgres`
+      (and repeat for pending), then rerun the deployment. If newer slot-numbered
+      runs coexist, use the query in deploy/README.md and cancel only the old run
+      IDs. Backups are in {{ workflow_backup_dir }}; the initial pre-spec-6
+      backup is preserved as workflow-spec5-cutover.dump.
+
+- name: Find pre-0.20 Eve sandbox containers
+  when:
+    - eve_crosses_replay_cutover | bool
+    - remove_legacy_eve_sandboxes | bool
+    - not legacy_sandbox_cutover_marker.stat.exists
   ansible.builtin.command:
     cmd: docker ps -aq --filter name=eve-sbx-
   register: legacy_eve_sandboxes
   changed_when: false
 
-- name: Remove canceled legacy Eve sandbox containers
+- name: Remove canceled pre-0.20 Eve sandbox containers
   when:
     - eve_crosses_replay_cutover | bool
+    - remove_legacy_eve_sandboxes | bool
+    - not legacy_sandbox_cutover_marker.stat.exists
     - legacy_eve_sandboxes.stdout_lines | length > 0
   ansible.builtin.command:
     cmd: "docker rm -f {{ item }}"
@@ -467,14 +593,17 @@
     label: "{{ item }}"
   changed_when: true
 
-- name: Migrate the Workflow world schema (idempotent)
-  ansible.builtin.command:
-    cmd: pnpm run db:migrate
-    chdir: "{{ app_dir }}"
-  become: true
-  become_user: "{{ app_user }}"
-  environment: "{{ pnpm_env }}"
-  changed_when: false
+- name: Record completed legacy sandbox cleanup
+  when:
+    - eve_crosses_replay_cutover | bool
+    - remove_legacy_eve_sandboxes | bool
+    - not legacy_sandbox_cutover_marker.stat.exists
+  ansible.builtin.copy:
+    dest: "{{ eve_state_dir }}/legacy-sandbox-cutover-complete"
+    content: "completed\n"
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
 
 # --- Build the agent ------------------------------------------------------
 # `eve start` (the production host) serves a prebuilt .output/, so compile the

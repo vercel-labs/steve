@@ -199,29 +199,63 @@ The role validates each dump before publishing it and retains the latest 10 by
 default (`workflow_backup_retention`). Copy backups off the host; a backup on
 the same droplet does not protect against host loss.
 
-The upgrade to `@workflow/world-postgres@5.0.0-beta.27` adds migration `0015`,
-which moves Workflow-owned enum types from `public` to the `workflow` schema.
-Test the migration and session replay against a restored production copy before
-upgrading a critical deployment.
+The first deployment that adds the spec-6 event-slot table writes the normal
+timestamped backup and also preserves its first verified copy at
+`/opt/steve-backups/workflow-spec5-cutover.dump`. Retention never removes that
+initial rollback point; every retry still creates a current timestamped backup.
 
-There is an additional one-time Eve replay boundary. Active runs created before
-Eve `0.20` diverged when replayed directly on the current Workflow runtime during
-this repository's upgrade test. The app role records the last successful Eve
-version and blocks that cutover when old runs are still `pending` or `running`.
-Inspect them before deciding to cancel:
+The upgrade to `@workflow/world-postgres@5.0.0-beta.35` includes migration
+`0019`, which adds per-run event-slot markers and changes the event primary key.
+It intentionally does not rewrite old event IDs. Test the migration and session
+replay against a restored production copy before upgrading a critical deployment.
+
+There are two one-time replay boundaries. Active runs created before Eve `0.20`
+diverged during this repository's earlier upgrade test. Eve `0.38.2` introduced
+Workflow World spec 6 and slot-numbered event IDs; active runs created by an
+older World remain stored but cannot replay on the new runtime.
+
+The app role records the last successful Eve version. At either boundary it
+stops Eve, backs up PostgreSQL, applies the schema migration, and refuses to
+continue while incompatible active runs remain. The spec-6 check also runs on
+later deployments, so a restored old database cannot bypass it. Inspect runs
+from `/opt/steve` before deciding to cancel:
 
 ```bash
+cd /opt/steve
 pnpm exec workflow inspect runs --status running --backend @workflow/world-postgres
 pnpm exec workflow cancel --status running --confirm --backend @workflow/world-postgres
 pnpm exec workflow cancel --status pending --confirm --backend @workflow/world-postgres
 ```
 
-This guard applies only to the incompatible pre-`0.20` cutover. Compatible
-sessions created on the current runtime remain active across ordinary restarts.
+During a direct pre-spec-6 cutover, every active run is old and the bulk commands
+are appropriate. If a partially completed cutover has already created newer
+slot-numbered runs, list the pre-slot runs and cancel those IDs individually:
+
+```bash
+docker exec steve-postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+  "select r.id, r.status, r.spec_version
+   from workflow.workflow_runs r
+   left join workflow.workflow_event_slots s on s.run_id = r.id
+   where r.status in ('"'"'pending'"'"', '"'"'running'"'"')
+     and s.run_id is null"'
+pnpm exec workflow cancel <run-id> --backend @workflow/world-postgres
+```
+
+Terminal old runs and their history remain in PostgreSQL. Compatible sessions
+created after the cutover remain active across ordinary restarts.
+
+Pre-`0.20` deployments can also leave `eve-sbx-*` containers running. The role
+does not remove them by default because an interrupted historical cutover can
+mix old and newer session containers. Inspect their labels and state first, then
+set `remove_legacy_eve_sandboxes: true` for one deployment only when every
+matching container is safe to delete.
 
 For rollback, stop `steve.service`, restore the selected dump with `pg_restore`
 using PostgreSQL's documented procedure, deploy the known-good Git SHA, and then
-start the service. Never restore over a running Eve worker.
+start the service. A pre-spec-6 Eve requires a pre-spec-6 database backup; the
+playbook blocks that downgrade while the event-slot table exists. Never restore
+over a running Eve worker.
 
 ## Operations
 

@@ -45,8 +45,16 @@ node_major: "24"
 pnpm_version: "10.33.2"
 # Eve releases before 0.20 can leave active Workflow logs that do not replay
 # against the current runtime. The app role blocks this one-time cutover until
-# those runs are explicitly cancelled on the old deployment.
+# those runs are explicitly cancelled after the pre-migration backup.
 eve_replay_cutover_version: "0.20.0"
+# Pre-0.20 deployments may leave sandbox containers behind. Automatic cleanup
+# is opt-in because a broad name match cannot distinguish containers created by
+# a later runtime after an interrupted historical cutover.
+remove_legacy_eve_sandboxes: false
+# Eve 0.38.2 moved the Workflow runtime to slot-numbered event IDs (World spec
+# 6). The upstream schema migration preserves old logs but cannot replay active
+# pre-slot runs, so every spec-6 deployment checks database state before start.
+eve_workflow_slot_cutover_version: "0.38.2"
 workflow_backup_retention: 10
 
 # Environment applied to every pnpm invocation. Build-script permissions live
