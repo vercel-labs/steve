@@ -3,10 +3,8 @@
 import {
   Client,
   type ClientAuth,
-  type ClientSession,
-  type HandleMessageStreamEvent,
-  isCurrentTurnBoundaryEvent,
-  type SessionState,
+  type ClientSessionState,
+  type MessageStreamEvent,
 } from "eve/client";
 import { useEveAgent } from "eve/react";
 import { AlertCircleIcon, LogOutIcon } from "lucide-react";
@@ -50,8 +48,8 @@ type BasicCredentials = {
 };
 
 type SavedEveChat = {
-  readonly events?: readonly HandleMessageStreamEvent[];
-  readonly session?: SessionState;
+  readonly events?: readonly MessageStreamEvent[];
+  readonly session?: ClientSessionState;
 };
 
 function Pill({
@@ -118,9 +116,7 @@ function AgentSession({
   const [saved, setSaved] = useState<SavedEveChat>();
 
   useEffect(() => {
-    const controller = new AbortController();
-    void restoreSavedChat(auth, controller.signal).then(setSaved);
-    return () => controller.abort();
+    setSaved(loadSavedChat());
   }, [auth]);
 
   if (!saved) {
@@ -139,18 +135,9 @@ function ConnectedAgentSession({
   readonly onSignOut?: () => void;
   readonly saved: SavedEveChat;
 }) {
-  const [clientSession] = useState(() => {
-    const client = new Client({
-      host: window.location.origin,
-      auth,
-      maxReconnectAttempts: 20,
-      preserveCompletedSessions: true,
-      redirect: "error",
-    });
-    return client.session(saved.session);
-  });
-  const eventsRef = useRef<HandleMessageStreamEvent[]>([...(saved.events ?? [])]);
-  const sessionRef = useRef<SessionState>(clientSession.state);
+  const [cancellationError, setCancellationError] = useState<string>();
+  const eventsRef = useRef<MessageStreamEvent[]>([...(saved.events ?? [])]);
+  const sessionRef = useRef<ClientSessionState | undefined>(saved.session);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const persist = (immediately = false) => {
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
@@ -171,11 +158,12 @@ function ConnectedAgentSession({
   );
 
   const agent = useEveAgent({
+    auth,
     initialEvents: saved.events ?? [],
-    session: clientSession,
+    initialSession: saved.session,
+    resume: saved.session !== undefined,
     onEvent(event) {
       eventsRef.current.push(event);
-      sessionRef.current = clientSession.state;
       persist();
     },
     onFinish(snapshot) {
@@ -190,36 +178,35 @@ function ConnectedAgentSession({
   });
   const isBusy = agent.status === "submitted" || agent.status === "streaming";
   const isEmpty = agent.data.messages.length === 0;
+  const requestError = cancellationError ?? agent.error?.message;
 
-  const send = async (input: Parameters<typeof agent.send>[0]) => {
-    const result = agent.send(input);
-    void persistSessionWhenAccepted(clientSession, eventsRef, sessionRef);
-    await result;
+  const send = async (...args: Parameters<typeof agent.send>) => {
+    setCancellationError(undefined);
+    await agent.send(...args);
+  };
+
+  const respond = async (...args: Parameters<typeof agent.respond>) => {
+    setCancellationError(undefined);
+    await agent.respond(...args);
   };
 
   const handleSubmit = async (message: PromptInputMessage) => {
     const text = message.text.trim();
     if (!text || isBusy) return;
 
-    await send({ message: text });
+    await send(text);
   };
 
   const handleStop = async () => {
-    if (!(await waitForSessionId(clientSession, 1_000))) {
-      agent.stop();
-      return;
-    }
-
     try {
-      await clientSession.cancel();
-    } catch {
-      agent.stop();
+      await agent.cancel();
+    } catch (error) {
+      setCancellationError(error instanceof Error ? error.message : "Cancellation failed.");
     }
   };
 
   const handleSignOut = async () => {
     if (isBusy) await handleStop();
-    agent.stop();
     agent.reset();
     clearSavedChat();
     onSignOut?.();
@@ -267,13 +254,13 @@ function ConnectedAgentSession({
         </header>
       )}
 
-      {agent.error ? (
+      {requestError ? (
         <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-2 sm:px-6">
           <div className="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm">
             <AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
             <div>
               <p className="font-medium">Request failed</p>
-              <p className="mt-0.5 text-muted-foreground">{agent.error.message}</p>
+              <p className="mt-0.5 text-muted-foreground">{requestError}</p>
             </div>
           </div>
         </div>
@@ -290,7 +277,7 @@ function ConnectedAgentSession({
                 }
                 key={message.id}
                 message={message}
-                onInputResponses={(inputResponses) => send({ inputResponses })}
+                onInputResponses={respond}
               />
             ))}
           </ConversationContent>
@@ -337,7 +324,7 @@ function ConnectedAgentSession({
                 className="rounded-full border border-border px-3 py-1.5 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                 disabled={isBusy}
                 key={prompt}
-                onClick={() => void send({ message: prompt })}
+                onClick={() => void send(prompt)}
                 type="button"
               >
                 {prompt}
@@ -480,89 +467,6 @@ function loadSavedChat(): SavedEveChat {
   } catch {
     return {};
   }
-}
-
-async function restoreSavedChat(
-  auth: ClientAuth | undefined,
-  abortSignal: AbortSignal,
-): Promise<SavedEveChat> {
-  const saved = loadSavedChat();
-  const events = [...(saved.events ?? [])];
-  const lastEvent = events.at(-1);
-
-  if (
-    !saved.session?.sessionId ||
-    (lastEvent !== undefined && isCurrentTurnBoundaryEvent(lastEvent))
-  ) {
-    return saved;
-  }
-
-  try {
-    const client = new Client({ host: window.location.origin, auth, redirect: "error" });
-    const session = client.session(saved.session);
-    const signal = AbortSignal.any([abortSignal, AbortSignal.timeout(120_000)]);
-
-    while (!signal.aborted) {
-      for await (const event of session.stream({ startIndex: events.length, signal })) {
-        events.push(event);
-        const nextSession = sessionStateAfterEvent(session.state, event, events.length);
-        const restored = {
-          events,
-          session: nextSession,
-        };
-        saveChat(restored);
-        if (isCurrentTurnBoundaryEvent(event)) return restored;
-        if (event.type === "input.requested" || event.type === "authorization.required") {
-          return restored;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-
-    return {
-      events,
-      session: { ...session.state, streamIndex: events.length },
-    };
-  } catch {
-    return {
-      events,
-      session: saved.session
-        ? { ...saved.session, streamIndex: events.length }
-        : saved.session,
-    };
-  }
-}
-
-async function persistSessionWhenAccepted(
-  session: ClientSession,
-  eventsRef: { readonly current: readonly HandleMessageStreamEvent[] },
-  sessionRef: { current: SessionState },
-) {
-  if (!(await waitForSessionId(session, 5_000))) return;
-  sessionRef.current = session.state;
-  saveChat({ events: eventsRef.current, session: session.state });
-}
-
-async function waitForSessionId(session: ClientSession, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!session.state.sessionId && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  return Boolean(session.state.sessionId);
-}
-
-function sessionStateAfterEvent(
-  state: SessionState,
-  event: HandleMessageStreamEvent,
-  streamIndex: number,
-): SessionState {
-  if (event.type === "session.waiting") {
-    return { ...state, continuationToken: event.data.continuationToken, streamIndex };
-  }
-  if (event.type === "session.completed" || event.type === "session.failed") {
-    return { streamIndex };
-  }
-  return { ...state, streamIndex };
 }
 
 function saveChat(chat: SavedEveChat) {

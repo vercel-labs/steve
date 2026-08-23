@@ -30,7 +30,6 @@ const client = new Client({
   auth,
   headers,
   redirect: "error",
-  preserveCompletedSessions: true,
 });
 const health = await client.health();
 assert.equal(health.status, "ready");
@@ -38,12 +37,10 @@ assert.equal(health.status, "ready");
 const info = await client.info();
 assert.equal(info.agent.name, "steve");
 
-const session = client.session();
-const first = await (
-  await session.send(
-    "What year was Inception, and who directed it? Use run_python and cite the dataset result.",
-  )
-).result();
+const { session, response: firstResponse } = await client.sessions.create({
+  message: "What year was Inception, and who directed it? Use run_python and cite the dataset result.",
+});
+const first = await firstResponse.result();
 
 assert.notEqual(first.status, "failed", "The movie lookup turn failed.");
 const firstToolOutput = completedToolOutput(first.events, "run_python");
@@ -101,8 +98,7 @@ function completedToolOutput(events, toolName) {
 
 async function verifyCancellation(eveClient) {
   const startedAt = Date.now();
-  const session = eveClient.session();
-  const response = await session.send({
+  const { response } = await eveClient.sessions.create({
     message: "Use run_python to execute `import time; time.sleep(60); print('finished')` now.",
     signal: AbortSignal.timeout(90_000),
   });
@@ -114,7 +110,7 @@ async function verifyCancellation(eveClient) {
     if (!cancellationStatus && event.type === "actions.requested") {
       if (JSON.stringify(event).includes('"toolName":"run_python"')) {
         await new Promise((resolve) => setTimeout(resolve, 1_500));
-        cancellationStatus = (await session.cancel()).status;
+        cancellationStatus = (await response.cancel()).status;
       }
     }
   }
@@ -127,12 +123,11 @@ async function verifyCancellation(eveClient) {
 }
 
 async function verifyOutputLimit(eveClient) {
-  const session = eveClient.session();
-  const result = await (
-    await session.send(
+  const { response } = await eveClient.sessions.create({
+    message:
       "Deployment verification: use run_python to execute `print('x' * 300000)` and report the tool's exit code.",
-    )
-  ).result();
+  });
+  const result = await response.result();
   const output = completedToolOutput(result.events, "run_python");
 
   assert.equal(output.exitCode, 125);

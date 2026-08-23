@@ -6,8 +6,17 @@ minimumReleaseAgeExclude:
   - workflow
   - "@workflow/world-postgres"
 overrides:
-  "postcss@<8.5.10": "8.5.10"
-onlyBuiltDependencies:
-  - "@swc/core"
-  - esbuild
-  - sharp
+  "brace-expansion@>=2.0.0 <3.0.0": "2.1.4"
+  "brace-expansion@>=5.0.0 <5.0.9": "5.0.9"
+  "dompurify@>=3.0.0 <3.4.13": "3.4.13"
+  "js-yaml@>=4.0.0 <4.3.1": "4.3.1"
+  "mermaid@>=11.0.0 <11.16.1": "11.16.1"
+  "nanoid@>=3.0.0 <3.3.18": "3.3.18"
+  "nanoid@>=5.0.0 <5.1.16": "5.1.16"
+  "postcss@>=8.0.0 <8.5.23": "8.5.23"
+  "protobufjs@>=7.0.0 <7.6.5": "7.6.5"
+allowBuilds:
+  "@swc/core": true
+  esbuild: true
+  protobufjs: true
+  sharp: true

@@ -35,7 +35,7 @@ pnpm audit --prod --audit-level high
 
 Expected evidence:
 
-- Eve reports version `0.25.2`, status `ready`, and zero diagnostics.
+- Eve reports version `0.44.3`, status `ready`, and zero diagnostics.
 - `pnpm why` reports one `ai@7` line and one Workflow 5 beta line.
 - Both the Nitro Eve output and Next.js production output build.
 - The lockfile contains no `link:` dependency or workstation path.

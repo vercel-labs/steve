@@ -42,14 +42,16 @@ The lockfile pins the packages that must move together:
 
 | Package | Version |
 | --- | --- |
-| `eve` | `0.25.2` |
-| `ai` | `7.0.31` |
+| `eve` | `0.44.3` |
+| `ai` | `7.0.77` |
 | `@ai-sdk/openai` / `@ai-sdk/anthropic` | `4.0.16` |
-| `workflow` | `5.0.0-beta.35` |
-| `@workflow/world-postgres` | `5.0.0-beta.27` |
+| `workflow` | `5.0.0-beta.43` |
+| `@workflow/world-postgres` | `5.0.0-beta.35` |
 
 Do not replace the Postgres world with its npm `latest` tag. Eve currently uses
 the Workflow 5 beta protocol, while that package's `latest` tag is Workflow 4.
+The workspace overrides keep known-vulnerable transitive patch releases out of
+the production graph until their parent packages update their own ranges or locks.
 
 ## Prerequisites
 
