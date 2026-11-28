@@ -60,11 +60,15 @@ Python work runs through the sandbox.
 2. Wait until at least one tool result appears.
 3. From `deploy/`, run `make demo-kill`.
 4. Watch the client reconnect and the same durable session settle after systemd restarts Eve.
+   With the default PostgreSQL world settings the interrupted step resumes after
+   its 300-second stale-lock window, so allow about five and a half minutes, or
+   set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS=30` on the Eve service
+   beforehand to bring that under a minute (see [PROOF.md](./PROOF.md)).
 
 Retrieve the session ID from the browser console:
 
 ```js
-JSON.parse(localStorage.getItem("steve:eve-chat:v1")).session.sessionId
+JSON.parse(localStorage.getItem("steve:eve-chat:v2")).session.sessionId
 ```
 
 Then inspect only that run tree:

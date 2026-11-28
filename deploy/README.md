@@ -251,6 +251,30 @@ mix old and newer session containers. Inspect their labels and state first, then
 set `remove_legacy_eve_sandboxes: true` for one deployment only when every
 matching container is safe to delete.
 
+### Eve upgrades and existing sessions
+
+A self-hosted Workflow world serves one Eve version at a time. Redeploying the
+same Eve release resumes existing sessions; deploying a different Eve release
+strands every session the previous release created. A stranded session keeps
+its recorded history, but it cannot take new messages: Eve answers them with
+`409 session_stranded`, and the web UI offers **Start a new chat**. No operator
+action is required for the cutover. At startup Eve logs one
+`Skipping replay of stranded session run` line per stranded run and leaves it
+`running` in `workflow.workflow_runs` until an explicit end or its session
+timeout ends it. This was rehearsed for Eve `0.44.3` to `1.5.0` against a database holding a parked
+session and a turn interrupted by the service stop.
+
+The upgrade to Eve `1.5.0` moves `@workflow/world-postgres` to `5.5.0`, which
+applies migrations `0020` through `0033`. The role already stops Eve, backs up
+PostgreSQL, and runs the migration before the new build starts, so the ordering
+Eve requires holds. Running the earlier Eve against the migrated schema was not
+tested, so treat the migration as one-way: roll back by restoring the
+pre-migration dump together with the earlier build.
+
+Browsers that saved a chat before the `1.5.0` deployment start with an empty
+conversation. Their saved events use the earlier stream format, and the session
+behind them is stranded.
+
 For rollback, stop `steve.service`, restore the selected dump with `pg_restore`
 using PostgreSQL's documented procedure, deploy the known-good Git SHA, and then
 start the service. A pre-spec-6 Eve requires a pre-spec-6 database backup; the
