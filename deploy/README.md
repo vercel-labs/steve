@@ -277,6 +277,13 @@ Browsers that saved a chat before the `1.5.0` deployment start with an empty
 conversation. Their saved events use the earlier stream format, and the session
 behind them is stranded.
 
+Stranded sessions also leave their sandbox containers behind. Releases before
+Eve `1.0` named them `eve-sbx-ses-*`; Eve `1.x` names its own `eve-sbx-<hash>`.
+When a deployment moves a host from a pre-`1.0` release to `1.x`, the playbook
+removes the `eve-sbx-ses-*` containers after the new release has passed its
+checks. Set `remove_stranded_eve_sandboxes: false` to keep them, for example
+until a rollback is ruled out.
+
 For rollback, stop `steve.service`, restore the selected dump with `pg_restore`
 using PostgreSQL's documented procedure, deploy the known-good Git SHA, and then
 start the service. A pre-spec-6 Eve requires a pre-spec-6 database backup; the

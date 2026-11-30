@@ -131,6 +131,30 @@
       until: public_authenticated.status == 200
       no_log: true
 
+    # Every session an earlier Eve release created is stranded once Eve 1.x
+    # serves the database, so its sandbox container can never be reattached.
+    # Eve 1.x names its own containers `eve-sbx-<hash>`; the pre-1.0
+    # `eve-sbx-ses-*` names cannot belong to the running release. Remove them
+    # only here, after the new release has passed every check above.
+    - name: List sandbox containers stranded by the Eve 1.x upgrade
+      when:
+        - remove_stranded_eve_sandboxes | bool
+        - previous_eve_version.rc == 0
+        - (previous_eve_version.stdout | trim) is version(eve_sandbox_naming_cutover_version, '<')
+        - (target_eve_version.stdout | trim) is version(eve_sandbox_naming_cutover_version, '>=')
+      ansible.builtin.command:
+        cmd: docker ps -a --format {% raw %}'{{.Names}}'{% endraw %}
+      register: eve_sandbox_names
+      changed_when: false
+
+    - name: Remove sandbox containers stranded by the Eve 1.x upgrade
+      ansible.builtin.command:
+        cmd: "docker rm -f {{ item }}"
+      loop: >-
+        {{ eve_sandbox_names.stdout_lines | default([])
+           | select('match', '^eve-sbx-ses-') | list }}
+      changed_when: true
+
     - name: Record the successfully deployed Eve version
       ansible.builtin.copy:
         dest: "{{ eve_state_dir }}/deployed-eve-version"
