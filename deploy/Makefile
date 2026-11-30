@@ -90,9 +90,12 @@ web-logs:
 # Hard-kill the Eve agent mid-run to demonstrate durable resume. systemd
 # (Restart=always) brings it right back; the in-flight run resumes from the
 # Postgres event log without re-running completed steps.
+# `cgroup.kill` sends SIGKILL to every process in the service at once.
+# `systemctl kill --kill-whom=all` kills the same processes on Ubuntu 24.04's
+# systemd 255, but then reports "Invalid argument" and exits 1.
 demo-kill:
 	@test -n "$(IP)" || { echo "No droplet IP."; exit 1; }
-	@$(SSH) deploy@$(IP) 'sudo systemctl kill --signal=SIGKILL --kill-who=all steve'
+	@$(SSH) deploy@$(IP) 'sudo sh -c "echo 1 > /sys/fs/cgroup$$(systemctl show -p ControlGroup --value steve)/cgroup.kill"'
 	@echo "SIGKILLed the eve host. systemd (Restart=always) will bring it back;"
 	@echo "the in-flight run resumes from Postgres. Watch the UI, then: make demo-events"
 

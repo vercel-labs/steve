@@ -319,8 +319,8 @@ restart.
 
 ## Crash-recovery demo
 
-Start a multi-step request, capture its Eve session ID, and hard-kill only the
-main systemd process:
+Start a multi-step request, capture its Eve session ID, and hard-kill every
+process in the Eve service:
 
 ```bash
 make demo-kill
