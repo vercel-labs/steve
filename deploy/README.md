@@ -94,7 +94,9 @@ request was not forwarded over HTTPS.
 
 For an existing deployment, `domain` must be set explicitly. The playbook
 refuses to replace an existing HTTPS site with IP-only HTTP unless
-`allow_plain_http_existing_deployment` is deliberately enabled.
+`allow_plain_http_existing_deployment` is deliberately enabled. A host counts
+as an existing deployment once one deployment has passed its checks, so a
+first IP-only deployment that fails partway can be rerun without the override.
 
 ## Operator secrets
 

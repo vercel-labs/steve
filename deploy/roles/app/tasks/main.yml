@@ -252,11 +252,19 @@
     path: "{{ eve_state_dir }}/legacy-sandbox-cutover-complete"
   register: legacy_sandbox_cutover_marker
 
-- name: Read the last successfully deployed Eve version
+# `deployed-eve-version` is written only by a deployment that passed its checks
+# (deploy.yml post_tasks). A host without it still has an installed Eve after an
+# interrupted first deployment, or after a deployment that predates the marker.
+# That version is kept in `unconfirmed-eve-version`, so a retry compares against
+# the Eve that was on disk before `pnpm install` replaced it, without recording
+# an unfinished first deployment as an existing one.
+- name: Read the Eve version this host last ran
   ansible.builtin.shell:
     cmd: |
       if [ -f "{{ eve_state_dir }}/deployed-eve-version" ]; then
         cat "{{ eve_state_dir }}/deployed-eve-version"
+      elif [ -f "{{ eve_state_dir }}/unconfirmed-eve-version" ]; then
+        cat "{{ eve_state_dir }}/unconfirmed-eve-version"
       else
         node -p "require('./node_modules/eve/package.json').version"
       fi
@@ -268,10 +276,12 @@
   changed_when: false
   failed_when: false
 
-- name: Preserve the deployed Eve version across interrupted upgrades
-  when: previous_eve_version.rc == 0
+- name: Preserve the installed Eve version across interrupted deployments
+  when:
+    - previous_eve_version.rc == 0
+    - not deployed_eve_marker.stat.exists
   ansible.builtin.copy:
-    dest: "{{ eve_state_dir }}/deployed-eve-version"
+    dest: "{{ eve_state_dir }}/unconfirmed-eve-version"
     content: "{{ previous_eve_version.stdout | trim }}\n"
     owner: "{{ app_user }}"
     group: "{{ app_user }}"

@@ -139,6 +139,11 @@
         group: "{{ app_user }}"
         mode: "0644"
 
+    - name: Clear the unconfirmed Eve version after a successful deployment
+      ansible.builtin.file:
+        path: "{{ eve_state_dir }}/unconfirmed-eve-version"
+        state: absent
+
     - name: Deployment summary
       ansible.builtin.debug:
         msg:
