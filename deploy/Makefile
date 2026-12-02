@@ -95,7 +95,7 @@ web-logs:
 # systemd 255, but then reports "Invalid argument" and exits 1.
 demo-kill:
 	@test -n "$(IP)" || { echo "No droplet IP."; exit 1; }
-	@$(SSH) deploy@$(IP) 'sudo sh -c "echo 1 > /sys/fs/cgroup$$(systemctl show -p ControlGroup --value steve)/cgroup.kill"'
+	@$(SSH) deploy@$(IP) 'cg=$$(systemctl show -p ControlGroup --value steve); test -n "$$cg" || { echo "steve service has no active cgroup." >&2; exit 1; }; echo 1 | sudo tee "/sys/fs/cgroup$$cg/cgroup.kill" >/dev/null'
 	@echo "SIGKILLed the eve host. systemd (Restart=always) will bring it back;"
 	@echo "the in-flight run resumes from Postgres. Watch the UI, then: make demo-events"
 
