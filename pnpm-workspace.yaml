@@ -9,6 +9,7 @@ overrides:
   "@xhmikosr/decompress@>=11.0.0 <11.1.4": "11.1.4"
   "brace-expansion@>=2.0.0 <3.0.0": "2.1.8"
   "brace-expansion@>=5.0.0 <5.0.13": "5.0.13"
+  "cross-spawn@>=7.0.0 <7.1.0": "7.1.2"
   "dompurify@>=3.0.0 <3.4.13": "3.4.13"
   "js-yaml@>=4.0.0 <4.3.2": "4.3.2"
   "mermaid@>=11.0.0 <11.16.1": "11.16.1"
