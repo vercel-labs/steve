@@ -207,12 +207,18 @@ function ConnectedAgentSession({
 
   const respond = async (answers: readonly AgentAnswer[]) => {
     setCancellationError(undefined);
-    await agent.respond(answers);
+    try {
+      await agent.respond(answers);
+    } catch (error) {
+      setCancellationError(
+        error instanceof Error ? error.message : "Unable to submit the answer.",
+      );
+    }
   };
 
   const handleSubmit = async (message: PromptInputMessage) => {
     const text = message.text.trim();
-    if (!text || isBusy || isResuming) return;
+    if (!text || isBusy || isResuming || sessionUnusable) return;
 
     await send(text);
   };
@@ -228,9 +234,9 @@ function ConnectedAgentSession({
   const startNewChat = () => {
     setCancellationError(undefined);
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
-    agent.newSession();
     eventsRef.current = [];
     sessionRef.current = undefined;
+    agent.newSession();
     clearSavedChat();
   };
 
@@ -240,11 +246,12 @@ function ConnectedAgentSession({
     onSignOut?.();
   };
 
+  const composerDisabled = isResuming || sessionUnusable;
   const composer = (
     <PromptInput onSubmit={handleSubmit}>
-      <PromptInputTextarea disabled={isResuming} placeholder="Send a message…" />
+      <PromptInputTextarea disabled={composerDisabled} placeholder="Send a message…" />
       <PromptInputSubmit
-        disabled={isResuming}
+        disabled={composerDisabled}
         onStop={() => void handleStop()}
         // A running turn offers Stop; a command still being accepted shows progress.
         status={isBusy ? (turnOpen ? "streaming" : "submitted") : "ready"}
@@ -357,9 +364,9 @@ function ConnectedAgentSession({
             {SUGGESTIONS.map((prompt) => (
               <button
                 className="rounded-full border border-border px-3 py-1.5 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                disabled={isBusy || isResuming}
+                disabled={isBusy || isResuming || sessionUnusable}
                 key={prompt}
-                onClick={() => void send(prompt)}
+                onClick={() => void send(prompt).catch(() => {})}
                 type="button"
               >
                 {prompt}
