@@ -88,13 +88,13 @@ console.log(
 
 // A delivery result carries no event log, so capture the delivery's own stream
 // alongside its settled summary.
-async function readDelivery(delivery, onEvent) {
+async function readDelivery(delivery, onEvent, options) {
   const events = [];
-  for await (const event of delivery.stream()) {
+  for await (const event of delivery.stream(options)) {
     events.push(event);
     await onEvent?.(event);
   }
-  return { events, result: await delivery.result() };
+  return { events, result: await delivery.result(options) };
 }
 
 // Stream format v27: `call.requested` names the tool, `call.settled` carries
@@ -125,23 +125,28 @@ function completedToolOutput(events, toolName) {
 
 async function verifyCancellation(eveClient) {
   const startedAt = Date.now();
+  const signal = AbortSignal.timeout(90_000);
   const { session: cancelled, delivery } = await eveClient.sessions.create({
     message: "Use run_python to execute `import time; time.sleep(60); print('finished')` now.",
-    signal: AbortSignal.timeout(90_000),
+    signal,
   });
   let cancellation;
 
-  const { events, result } = await readDelivery(delivery, async (event) => {
-    if (
-      !cancellation &&
-      event.type === "call.requested" &&
-      event.data.capability.name === "run_python"
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      // Target the observed turn so a late cancel cannot stop unrelated work.
-      cancellation = await cancelled.cancel({ turnId: event.scope?.turnId });
-    }
-  });
+  const { events, result } = await readDelivery(
+    delivery,
+    async (event) => {
+      if (
+        !cancellation &&
+        event.type === "call.requested" &&
+        event.data.capability.name === "run_python"
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        // Target the observed turn so a late cancel cannot stop unrelated work.
+        cancellation = await cancelled.cancel({ signal, turnId: event.scope?.turnId });
+      }
+    },
+    { signal },
+  );
 
   assert.ok(cancellation, "The Python turn never requested run_python, so nothing was cancelled.");
   assert.ok(
