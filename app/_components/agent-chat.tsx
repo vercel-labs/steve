@@ -4,8 +4,11 @@ import {
   Client,
   type ClientAuth,
   type ClientSessionState,
-  type MessageStreamEvent,
+  ClientSessionStrandedError,
+  SessionNotActiveError,
+  type SessionStreamEvent,
 } from "eve/client";
+import { activeTurn, interaction } from "eve/events";
 import { useEveAgent } from "eve/react";
 import { AlertCircleIcon, LogOutIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -23,12 +26,16 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { AgentMessage } from "./agent-message";
+import { type AgentAnswer, AgentMessage } from "./agent-message";
 
 const AGENT_NAME = "steve";
 const BETA_TERMS_HREF = "https://vercel.com/docs/release-phases/public-beta-agreement";
 const MONITORING_HREF = process.env.NEXT_PUBLIC_MONITORING_URL;
-const CHAT_STORAGE_KEY = "steve:eve-chat:v1";
+// v2 holds Eve 1.x (stream format v27) events. Chats saved by earlier releases
+// used v26 events that this client cannot load, and their server-side sessions
+// cannot resume after the Eve upgrade, so the legacy key is dropped on load.
+const CHAT_STORAGE_KEY = "steve:eve-chat:v2";
+const LEGACY_CHAT_STORAGE_KEYS = ["steve:eve-chat:v1"] as const;
 
 // Example prompts shown on the landing screen. They exercise the movie-database
 // skills (lookup, rank, aggregate, derive, chart) so a first-time visitor can
@@ -48,7 +55,7 @@ type BasicCredentials = {
 };
 
 type SavedEveChat = {
-  readonly events?: readonly MessageStreamEvent[];
+  readonly events?: readonly SessionStreamEvent[];
   readonly session?: ClientSessionState;
 };
 
@@ -136,7 +143,7 @@ function ConnectedAgentSession({
   readonly saved: SavedEveChat;
 }) {
   const [cancellationError, setCancellationError] = useState<string>();
-  const eventsRef = useRef<MessageStreamEvent[]>([...(saved.events ?? [])]);
+  const eventsRef = useRef<SessionStreamEvent[]>([...(saved.events ?? [])]);
   const sessionRef = useRef<ClientSessionState | undefined>(saved.session);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const persist = (immediately = false) => {
@@ -176,23 +183,42 @@ function ConnectedAgentSession({
       persist(true);
     },
   });
-  const isBusy = agent.status === "submitted" || agent.status === "streaming";
-  const isEmpty = agent.data.messages.length === 0;
+  // "busy" covers pending commands and running or queued work; "resuming" is
+  // catch-up on a restored session, when sending and answering are disabled.
+  const isResuming = agent.status === "resuming";
+  const isBusy = agent.status === "busy";
+  // A turn waiting on a person is still open while the store reports "idle".
+  const turnOpen = activeTurn(agent.view) !== undefined;
+  const isEmpty = agent.messages.length === 0;
   const requestError = cancellationError ?? agent.error?.message;
+  // The saved session can no longer take messages: another Eve version built it
+  // (every Eve upgrade strands self-hosted sessions) or it has ended.
+  const sessionUnusable =
+    ClientSessionStrandedError.is(agent.error) ||
+    (SessionNotActiveError.is(agent.error) && agent.error.code === "session_not_active");
+  // Answers are accepted while work runs; Eve's settlement closes each request.
+  const canRespond = (interactionId: string) =>
+    !isResuming && !sessionUnusable && interaction(agent.view, interactionId)?.status === "open";
 
-  const send = async (...args: Parameters<typeof agent.send>) => {
+  const send = async (text: string) => {
     setCancellationError(undefined);
-    await agent.send(...args);
+    await agent.send(text);
   };
 
-  const respond = async (...args: Parameters<typeof agent.respond>) => {
+  const respond = async (answers: readonly AgentAnswer[]) => {
     setCancellationError(undefined);
-    await agent.respond(...args);
+    try {
+      await agent.respond(answers);
+    } catch (error) {
+      setCancellationError(
+        error instanceof Error ? error.message : "Unable to submit the answer.",
+      );
+    }
   };
 
   const handleSubmit = async (message: PromptInputMessage) => {
     const text = message.text.trim();
-    if (!text || isBusy) return;
+    if (!text || isBusy || isResuming || sessionUnusable) return;
 
     await send(text);
   };
@@ -205,17 +231,31 @@ function ConnectedAgentSession({
     }
   };
 
-  const handleSignOut = async () => {
-    if (isBusy) await handleStop();
-    agent.reset();
+  const startNewChat = () => {
+    setCancellationError(undefined);
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    eventsRef.current = [];
+    sessionRef.current = undefined;
+    agent.newSession();
     clearSavedChat();
+  };
+
+  const handleSignOut = async () => {
+    if (isBusy || turnOpen) await handleStop();
+    startNewChat();
     onSignOut?.();
   };
 
+  const composerDisabled = isResuming || sessionUnusable;
   const composer = (
     <PromptInput onSubmit={handleSubmit}>
-      <PromptInputTextarea placeholder="Send a message…" />
-      <PromptInputSubmit onStop={() => void handleStop()} status={agent.status} />
+      <PromptInputTextarea disabled={composerDisabled} placeholder="Send a message…" />
+      <PromptInputSubmit
+        disabled={composerDisabled}
+        onStop={() => void handleStop()}
+        // A running turn offers Stop; a command still being accepted shows progress.
+        status={isBusy ? (turnOpen ? "streaming" : "submitted") : "ready"}
+      />
     </PromptInput>
   );
 
@@ -225,7 +265,7 @@ function ConnectedAgentSession({
         <header className="flex h-14 shrink-0 items-center justify-center gap-2 pl-4 pr-2">
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-muted-foreground text-sm">{AGENT_NAME}</span>
-            <StatusDot status={agent.status} />
+            <StatusDot hasError={agent.error !== undefined} status={agent.status} />
           </span>
           <span className="hidden sm:inline-flex">
             <Pill title="The Eve runtime, durable state, sandbox, and telemetry run on the self-hosted machine; model calls go directly to the selected provider.">
@@ -261,6 +301,11 @@ function ConnectedAgentSession({
             <div>
               <p className="font-medium">Request failed</p>
               <p className="mt-0.5 text-muted-foreground">{requestError}</p>
+              {sessionUnusable ? (
+                <Button className="mt-2" onClick={startNewChat} size="sm" variant="outline">
+                  Start a new chat
+                </Button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -269,15 +314,12 @@ function ConnectedAgentSession({
       {isEmpty ? null : (
         <Conversation className="min-h-0 flex-1">
           <ConversationContent className="mx-auto w-full max-w-3xl gap-6 px-4 py-6 sm:px-6">
-            {agent.data.messages.map((message, index) => (
+            {agent.messages.map((message) => (
               <AgentMessage
-                canRespond={!isBusy}
-                isStreaming={
-                  agent.status === "streaming" && index === agent.data.messages.length - 1
-                }
+                canRespond={canRespond}
                 key={message.id}
                 message={message}
-                onInputResponses={respond}
+                onAnswers={respond}
               />
             ))}
           </ConversationContent>
@@ -322,9 +364,9 @@ function ConnectedAgentSession({
             {SUGGESTIONS.map((prompt) => (
               <button
                 className="rounded-full border border-border px-3 py-1.5 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                disabled={isBusy}
+                disabled={isBusy || isResuming || sessionUnusable}
                 key={prompt}
-                onClick={() => void send(prompt)}
+                onClick={() => void send(prompt).catch(() => {})}
                 type="button"
               >
                 {prompt}
@@ -371,7 +413,7 @@ function BasicAuthForm({
     setIsSubmitting(true);
     try {
       const client = new Client({
-        host: window.location.origin,
+        baseUrl: window.location.origin,
         auth: { basic: credentials },
         redirect: "error",
       });
@@ -462,6 +504,7 @@ function AuthConfigurationError() {
 
 function loadSavedChat(): SavedEveChat {
   try {
+    for (const key of LEGACY_CHAT_STORAGE_KEYS) localStorage.removeItem(key);
     const raw = localStorage.getItem(CHAT_STORAGE_KEY);
     return raw ? (JSON.parse(raw) as SavedEveChat) : {};
   } catch {
@@ -485,16 +528,21 @@ function clearSavedChat() {
   }
 }
 
-function StatusDot({ status }: { readonly status: AgentStatus }) {
-  const isLive = status === "submitted" || status === "streaming";
-  const tone =
-    status === "error"
-      ? "bg-destructive"
-      : isLive
-        ? "bg-emerald-500"
-        : status === "ready"
-          ? "bg-muted-foreground"
-          : "bg-muted-foreground/50";
+function StatusDot({
+  hasError,
+  status,
+}: {
+  readonly hasError: boolean;
+  readonly status: AgentStatus;
+}) {
+  const isLive = status === "busy";
+  const tone = hasError
+    ? "bg-destructive"
+    : isLive
+      ? "bg-emerald-500"
+      : status === "idle"
+        ? "bg-muted-foreground"
+        : "bg-muted-foreground/50";
 
   return (
     <span className="relative flex size-1">

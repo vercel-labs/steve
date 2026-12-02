@@ -42,16 +42,24 @@ The lockfile pins the packages that must move together:
 
 | Package | Version |
 | --- | --- |
-| `eve` | `0.44.3` |
-| `ai` | `7.0.77` |
-| `@ai-sdk/openai` / `@ai-sdk/anthropic` | `4.0.16` |
-| `workflow` | `5.0.0-beta.43` |
-| `@workflow/world-postgres` | `5.0.0-beta.35` |
+| `eve` | `1.5.0` |
+| `ai` | `7.0.183` |
+| `@ai-sdk/openai` / `@ai-sdk/anthropic` | `4.0.125` / `4.0.110` |
+| `workflow` | `5.8.0` |
+| `@workflow/world-postgres` | `5.5.0` |
 
-Do not replace the Postgres world with its npm `latest` tag. Eve currently uses
-the Workflow 5 beta protocol, while that package's `latest` tag is Workflow 4.
-The workspace overrides keep known-vulnerable transitive patch releases out of
-the production graph until their parent packages update their own ranges or locks.
+Eve bundles its own Workflow runtime (5.8.0 in this release) and checks at
+startup that the selected world targets the same `5.x` major. Move
+`@workflow/world-postgres` together with Eve and run `pnpm db:migrate` before
+starting a build that upgrades it; 5.5.0 needs migrations through `0033`. The
+`workflow` package is installed only for its inspection CLI (`pnpm observe`), so
+keep it on the release Eve bundles. The workspace overrides keep
+known-vulnerable transitive patch releases out of the production graph until
+their parent packages update their own ranges or locks.
+
+Upgrading Eve strands every session the previous version created: its history
+stays readable, but it cannot take new messages (`409 session_stranded`). See
+[deploy/README.md](./deploy/README.md#eve-upgrades-and-existing-sessions).
 
 ## Prerequisites
 
@@ -88,8 +96,20 @@ pnpm dev
 ```
 
 `withEve()` starts the Eve development host beside Next.js. Open
-`http://localhost:3000`. Loopback requests use `localDev()` and do not require
-Basic auth.
+`http://localhost:3000`. Requests to a development host use `localDev()` and do
+not require Basic auth.
+
+Eve's development host mounts a bundled self-modification extension by default.
+The headless scripts (`pnpm dev:eve`, `make dev`) pass
+`--no-default-extensions`, so the agent keeps the same tool surface as
+production. `withEve()` has no such switch: under `pnpm dev` that extension
+stays mounted and can add `just-bash` to `package.json` and
+`pnpm-workspace.yaml` the first time a sandbox is prepared. Do not commit that
+change.
+
+Run one Eve host per database. Every host connected to the same PostgreSQL
+world claims its queued work, so a development or eval host pointed at a
+database that another host is serving will have its turns executed there.
 
 For a headless Eve host instead:
 
@@ -111,8 +131,15 @@ production:  httpBasic(...) -> reject
 Production never enables `localDev()`, so spoofing a loopback `Host` header
 cannot bypass authentication. Requests fail with `401` unless both
 `ROUTE_AUTH_BASIC_USER` and `ROUTE_AUTH_BASIC_PASSWORD` are configured. If
-either variable is missing, Eve's production placeholder keeps the routes
-closed.
+either variable is missing, no authenticator accepts the request and the routes
+stay closed.
+
+Eve serves `GET /eve/v1/info` only to operator principals, and Basic auth
+authenticates as a user. The channel therefore grants agent info to the Basic
+credential explicitly, because this deployment has one shared operator
+credential and the UI, the deployment checks, and the smoke client validate
+credentials against that route. The payload includes the authored instructions;
+remove the grant before giving end users their own credentials.
 
 The production UI asks the visitor for those credentials and validates them
 against `/eve/v1/info`. The password remains in browser memory and is not
@@ -134,10 +161,19 @@ The sandbox configuration:
 - persists `/workspace` across turns in the same durable session;
 - limits each authored Python program to 15 seconds;
 - caps combined stdout and stderr at 256 KiB;
-- stops compute on Eve shutdown and reattaches the session after restart.
+- stops a session's container after five idle minutes and on Eve shutdown, then
+  restarts it with its files on the next turn.
 
 Built-in Bash, app-runtime web fetch, provider web search, and recursive agent
-tools are disabled. The agent also has explicit per-session token budgets.
+tools are disabled. Eve's sandbox-scoped file tools (`read_file`, `write_file`,
+`edit_file`) remain available. The agent also has explicit per-session token
+budgets.
+
+Ended sessions stay readable in PostgreSQL. Eve 1.x would otherwise delete a
+session's stored payloads and stream when it ends, because prompt and output
+recording is off by default here; `agent/agent.ts` sets
+`experimental.workflow.retention: "default"` to keep the earlier behavior. Set
+it to `0` to purge ended sessions instead.
 
 ## Observability
 

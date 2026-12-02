@@ -51,6 +51,12 @@ eve_replay_cutover_version: "0.20.0"
 # is opt-in because a broad name match cannot distinguish containers created by
 # a later runtime after an interrupted historical cutover.
 remove_legacy_eve_sandboxes: false
+# Eve 1.x names session sandbox containers `eve-sbx-<hash>`; earlier releases
+# used `eve-sbx-ses-*`. An upgrade across this version strands every earlier
+# session, so the deployment removes the `eve-sbx-ses-*` containers once the new
+# release has passed its checks. Set the switch to false to keep them.
+eve_sandbox_naming_cutover_version: "1.0.0"
+remove_stranded_eve_sandboxes: true
 # Eve 0.38.2 moved the Workflow runtime to slot-numbered event IDs (World spec
 # 6). The upstream schema migration preserves old logs but cannot replay active
 # pre-slot runs, so every spec-6 deployment checks database state before start.

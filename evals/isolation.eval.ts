@@ -36,7 +36,7 @@ export default defineEval({
         );
       },
     });
-    t.noFailedActions();
+    t.noFailedCalls();
     t.messageIncludes("<unset in sandbox>");
     t.messageIncludes(/NETWORK_BLOCKED:[A-Za-z]+/);
   },
