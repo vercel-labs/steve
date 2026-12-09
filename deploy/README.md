@@ -94,7 +94,9 @@ request was not forwarded over HTTPS.
 
 For an existing deployment, `domain` must be set explicitly. The playbook
 refuses to replace an existing HTTPS site with IP-only HTTP unless
-`allow_plain_http_existing_deployment` is deliberately enabled.
+`allow_plain_http_existing_deployment` is deliberately enabled. A host counts
+as an existing deployment once one deployment has passed its checks, so a
+first IP-only deployment that fails partway can be rerun without the override.
 
 ## Operator secrets
 
@@ -251,6 +253,37 @@ mix old and newer session containers. Inspect their labels and state first, then
 set `remove_legacy_eve_sandboxes: true` for one deployment only when every
 matching container is safe to delete.
 
+### Eve upgrades and existing sessions
+
+A self-hosted Workflow world serves one Eve version at a time. Redeploying the
+same Eve release resumes existing sessions; deploying a different Eve release
+strands every session the previous release created. A stranded session keeps
+its recorded history, but it cannot take new messages: Eve answers them with
+`409 session_stranded`, and the web UI offers **Start a new chat**. No operator
+action is required for the cutover. At startup Eve logs one
+`Skipping replay of stranded session run` line per stranded run and leaves it
+`running` in `workflow.workflow_runs` until an explicit end or its session
+timeout ends it. This was rehearsed for Eve `0.44.3` to `1.5.0` against a database holding a parked
+session and a turn interrupted by the service stop.
+
+The upgrade to Eve `1.5.0` moves `@workflow/world-postgres` to `5.5.0`, which
+applies migrations `0020` through `0033`. The role already stops Eve, backs up
+PostgreSQL, and runs the migration before the new build starts, so the ordering
+Eve requires holds. Running the earlier Eve against the migrated schema was not
+tested, so treat the migration as one-way: roll back by restoring the
+pre-migration dump together with the earlier build.
+
+Browsers that saved a chat before the `1.5.0` deployment start with an empty
+conversation. Their saved events use the earlier stream format, and the session
+behind them is stranded.
+
+Stranded sessions also leave their sandbox containers behind. Releases before
+Eve `1.0` named them `eve-sbx-ses-*`; Eve `1.x` names its own `eve-sbx-<hash>`.
+When a deployment moves a host from a pre-`1.0` release to `1.x`, the playbook
+removes the `eve-sbx-ses-*` containers after the new release has passed its
+checks. Set `remove_stranded_eve_sandboxes: false` to keep them, for example
+until a rollback is ruled out.
+
 For rollback, stop `steve.service`, restore the selected dump with `pg_restore`
 using PostgreSQL's documented procedure, deploy the known-good Git SHA, and then
 start the service. A pre-spec-6 Eve requires a pre-spec-6 database backup; the
@@ -286,8 +319,8 @@ restart.
 
 ## Crash-recovery demo
 
-Start a multi-step request, capture its Eve session ID, and hard-kill only the
-main systemd process:
+Start a multi-step request, capture its Eve session ID, and hard-kill every
+process in the Eve service:
 
 ```bash
 make demo-kill

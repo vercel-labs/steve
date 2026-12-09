@@ -10,7 +10,7 @@ export default defineEval({
 
     t.succeeded();
     t.calledTool("run_python");
-    t.noFailedActions();
+    t.noFailedCalls();
     t.messageIncludes("2010");
     t.messageIncludes(/Christopher Nolan/i);
   },

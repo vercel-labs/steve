@@ -35,8 +35,8 @@ pnpm audit --prod --audit-level high
 
 Expected evidence:
 
-- Eve reports version `0.44.3`, status `ready`, and zero diagnostics.
-- `pnpm why` reports one `ai@7` line and one Workflow 5 beta line.
+- Eve reports version `1.5.0`, status `ready`, and zero diagnostics.
+- `pnpm why` reports one `ai@7` line and one Workflow 5 line.
 - Both the Nitro Eve output and Next.js production output build.
 - The lockfile contains no `link:` dependency or workstation path.
 - The production audit has no high or critical advisory.
@@ -153,10 +153,23 @@ Pass criteria:
 - systemd starts a new Eve process after the forced kill;
 - the selected durable session continues rather than creating a replacement;
 - previously completed action call IDs are not emitted as new calls after restart;
+- the call that was running when the process died settles as `abandoned` and is
+  requested again under a new call ID;
 - the turn eventually waits, completes, or cancels without corrupting replay.
+
+Recovery is not immediate. The killed worker still holds the run's job lock, and
+the PostgreSQL world redelivers it only after its stale-lock window: 300 seconds
+by default, which measured 5 minutes 22 seconds from `SIGKILL` to resumption on
+Eve 1.5.0. Setting `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS=30` on the Eve
+service shortened the same test to 46 seconds. Use one value on every process
+that shares the database, and keep it well above the longest the process can
+block its event loop.
 
 For an upgrade rehearsal, restore a production backup into a disposable
 PostgreSQL instance and repeat this procedure before migrating the live host.
+Sessions created by another Eve version are stranded rather than resumed: Eve
+logs `Skipping replay of stranded session run` for each at startup and answers
+new messages to them with `409 session_stranded`.
 
 ## 6. Routing and telemetry
 
@@ -169,9 +182,10 @@ Both modes must route these prefixes to Eve:
 ```
 
 With Jaeger enabled, complete a turn and query the Jaeger UI for service
-`steve`. The trace should include an `ai.eve.turn` parent with AI SDK model and
-tool spans. Prompt and output bodies should be absent unless their explicit
-OTel opt-in variables are true.
+`steve`. The trace should include an `invoke_agent steve` parent with
+`agent.step`, `chat <model>`, and `execute_tool run_python` spans. Prompt and
+output bodies should be absent unless their explicit OTel opt-in variables are
+true.
 
 ## What this does not prove
 

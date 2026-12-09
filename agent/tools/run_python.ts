@@ -32,13 +32,13 @@ export default defineTool({
     await sandbox.writeTextFile({
       path: filename,
       content: code,
-      abortSignal: executionSignal,
+      signal: executionSignal,
     });
     const process = await sandbox.spawn({
       command:
         "sudo -u vercel-sandbox bash -lc " +
         `'ulimit -v 524288 -u 64 -f 10240 -n 64; exec python3 ${sandbox.resolvePath(filename)}'`,
-      abortSignal: executionSignal,
+      signal: executionSignal,
     });
     const stopProcess = () => void process.kill();
     executionSignal.addEventListener("abort", stopProcess, { once: true });

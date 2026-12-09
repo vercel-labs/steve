@@ -2,6 +2,9 @@ import { anthropic } from "@ai-sdk/anthropic";
 import { openai } from "@ai-sdk/openai";
 import { defineAgent } from "eve";
 
+const MAX_INPUT_TOKENS_PER_WINDOW = 200_000;
+const MAX_OUTPUT_TOKENS_PER_WINDOW = 20_000;
+
 // Direct provider model object (NOT a gateway string id). Both branches call
 // the provider directly and bypass the Vercel AI Gateway entirely.
 // Do not set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN.
@@ -17,10 +20,13 @@ export default defineAgent({
   model: selectModel(),
 
   // Bound accidental or adversarial sessions. Eve pauses interactive sessions
-  // at these limits and asks the caller whether to continue.
+  // at these limits and asks the caller whether to continue; approving starts a
+  // fresh window. Input counts every provider-reported input token, including
+  // prompt-cache reads, so the budget stays as strict as the pre-1.0 limits.
   limits: {
-    maxInputTokensPerSession: 200_000,
-    maxOutputTokensPerSession: 20_000,
+    sessionUsage: ({ window }) =>
+      window.inputTokens >= MAX_INPUT_TOKENS_PER_WINDOW ||
+      window.outputTokens >= MAX_OUTPUT_TOKENS_PER_WINDOW,
   },
 
   // Self-hosted durability: back session state, queues, hooks, and streams
@@ -29,6 +35,13 @@ export default defineAgent({
   experimental: {
     workflow: {
       world: "@workflow/world-postgres",
+      // Eve 1.x otherwise derives run-data retention from the trace policy:
+      // with prompt and output recording off (this deployment's default), it
+      // asks the world to delete a session's payloads and stream as soon as
+      // the session ends. Keep the pre-1.0 behavior, where ended sessions stay
+      // readable in PostgreSQL until the operator removes them. Set this to 0
+      // to purge ended sessions instead.
+      retention: "default",
     },
   },
 

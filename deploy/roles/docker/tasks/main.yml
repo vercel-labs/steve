@@ -48,6 +48,13 @@
     groups: docker
     append: true
 
+# An SSH session keeps the groups it logged in with, and Ansible reuses one
+# connection for the whole play. Without a fresh login, the first deployment on
+# a new host fails at its first `docker` command as the deploy user. Ansible
+# does not support `when` on this task, so it reconnects on every run.
+- name: Reconnect so the deploy user's session has the docker group
+  ansible.builtin.meta: reset_connection
+
 - name: Enable and start Docker
   ansible.builtin.service:
     name: docker

@@ -60,11 +60,15 @@ Python work runs through the sandbox.
 2. Wait until at least one tool result appears.
 3. From `deploy/`, run `make demo-kill`.
 4. Watch the client reconnect and the same durable session settle after systemd restarts Eve.
+   With the default PostgreSQL world settings the interrupted step resumes after
+   its 300-second stale-lock window, so allow about five and a half minutes, or
+   set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS=30` on the Eve service
+   beforehand to bring that under a minute (see [PROOF.md](./PROOF.md)).
 
 Retrieve the session ID from the browser console:
 
 ```js
-JSON.parse(localStorage.getItem("steve:eve-chat:v1")).session.sessionId
+JSON.parse(localStorage.getItem("steve:eve-chat:v2")).session.sessionId
 ```
 
 Then inspect only that run tree:
@@ -84,7 +88,7 @@ Use whichever operational view is enabled:
 - `make status` for systemd and container state;
 - `docker ps` for PostgreSQL and session sandboxes;
 - `pnpm observe` for Workflow runs;
-- Jaeger for the `ai.eve.turn` trace hierarchy;
+- Jaeger for the `invoke_agent steve` trace hierarchy;
 - Beszel for host metrics, when configured.
 
 Treat `x-hosted-on-vercel: false` as informational metadata, not proof. The
@@ -100,4 +104,4 @@ are the substantive evidence.
 - Chart appears as text: ask the agent to return the computed Mermaid source in a fenced block.
 
 Signing out clears the browser's stored Eve cursor and event history. In local
-development, clear `steve:eve-chat:v1` from local storage to start over.
+development, clear `steve:eve-chat:v2` from local storage to start over.
